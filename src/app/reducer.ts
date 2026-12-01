@@ -2,6 +2,16 @@ import { Frac } from '../core/fraction';
 import { VarKey, varKey } from '../core/constraints';
 import { SketchDoc, cloneDoc } from '../core/model';
 import { DragSolveResult, WitnessDetail } from '../core/solver';
+import {
+  AlgorithmComparison,
+  CoreAlgorithm,
+  DiagnosisReport,
+  RepairPreview,
+  compareAlgorithms,
+  diagnose,
+  previewRepair,
+} from '../core/diagnosis';
+import { FailedEditCandidate, mergeCandidates } from './diagnosis';
 
 /**
  * Central reducer. Every committed geometry/dimension change goes through
@@ -52,6 +62,22 @@ export interface DeletePreviewState {
   constraintIds: string[];
 }
 
+/** 冲突诊断工作区状态。报告是否有效由候选基准与当前文档的引用比较派生。 */
+export interface DiagnosisState {
+  /** 参与诊断的候选 id（多个 = 合并诊断）。 */
+  candidateIds: string[];
+  /** 用户设为不可停用的背景约束。 */
+  protectedIds: string[];
+  /** 用户勾选准备停用的约束。 */
+  disabled: string[];
+  algorithm: CoreAlgorithm;
+  /** 诊断预算（可行性检查次数上限）；null = 不限。 */
+  budget: number | null;
+  report: DiagnosisReport | null;
+  comparison: AlgorithmComparison | null;
+  preview: RepairPreview | null;
+}
+
 export interface AppState {
   doc: SketchDoc;
   past: { doc: SketchDoc; label: string }[];
@@ -69,6 +95,9 @@ export interface AppState {
   editingConstraint: string | null;
   /** Last committed drag summary, displayed in the inspector. */
   lastDrag: { pointId: string; moved: string[]; blocks: string[]; ms: number } | null;
+  /** 被拒绝编辑的独立候选（不污染已提交几何）。 */
+  candidates: FailedEditCandidate[];
+  diagnosis: DiagnosisState | null;
 }
 
 export type Action =
@@ -88,7 +117,19 @@ export type Action =
   | { type: 'cancelDelete' }
   | { type: 'editConstraint'; id: string | null }
   | { type: 'saved'; revision: number }
-  | { type: 'dirty' };
+  | { type: 'dirty' }
+  | { type: 'recordCandidate'; candidate: FailedEditCandidate }
+  | { type: 'dismissCandidate'; id: string }
+  | { type: 'openDiagnosis'; candidateIds: string[] }
+  | { type: 'closeDiagnosis' }
+  | { type: 'toggleProtect'; constraintId: string }
+  | { type: 'toggleDisable'; constraintId: string }
+  | { type: 'setDiagnosisAlgorithm'; algorithm: CoreAlgorithm }
+  | { type: 'setDiagnosisBudget'; budget: number | null }
+  | { type: 'runDiagnosis' }
+  | { type: 'compareDiagnosis' }
+  | { type: 'runRepairPreview' }
+  | { type: 'confirmRepair' };
 
 export const emptySelection: Selection = { points: [], segments: [], constraints: [] };
 
@@ -123,7 +164,28 @@ export function initialState(doc: SketchDoc): AppState {
     dirty: false,
     editingConstraint: null,
     lastDrag: null,
+    candidates: [],
+    diagnosis: null,
   };
+}
+
+/** 当前诊断会话对应的候选（多个时合并）；基准不一致时返回 null。 */
+export function activeCandidate(state: AppState): FailedEditCandidate | null {
+  if (!state.diagnosis) return null;
+  const selected = state.candidates.filter((c) => state.diagnosis!.candidateIds.includes(c.id));
+  if (selected.length === 0) return null;
+  if (selected.length === 1) return selected[0];
+  return mergeCandidates(selected);
+}
+
+/**
+ * 诊断解释是否仍然有效：候选基准必须与当前文档是同一份（引用相等）。
+ * 诊断中改图、撤销、重做都会让旧解释失效。
+ */
+export function diagnosisStale(state: AppState): boolean {
+  if (!state.diagnosis) return false;
+  const candidate = activeCandidate(state);
+  return !candidate || candidate.baseDoc !== state.doc;
 }
 
 function pushHistory(state: AppState, label: string): Pick<AppState, 'past' | 'future'> {
@@ -209,6 +271,9 @@ export function reducer(state: AppState, action: Action): AppState {
         projectSavedRevision: action.revision ?? -1,
         dirty: false,
         lastDrag: null,
+        // 载入另一份工程：旧工程的失败候选与诊断解释一并失效清除。
+        candidates: [],
+        diagnosis: null,
         message: { kind: 'success', text: action.label ?? '工程已载入', at: Date.now() },
       };
     }
@@ -358,6 +423,159 @@ export function reducer(state: AppState, action: Action): AppState {
       // them, a late click can still open one, but only for a live constraint.
       if (action.id && !state.doc.constraints.some((c) => c.id === action.id)) return state;
       return { ...state, editingConstraint: action.id };
+    }
+    case 'recordCandidate': {
+      // 失败编辑只登记独立候选，已提交几何与历史完全不动。
+      const candidates = [...state.candidates, action.candidate].slice(-50);
+      return { ...state, candidates };
+    }
+    case 'dismissCandidate': {
+      const candidates = state.candidates.filter((c) => c.id !== action.id);
+      let diagnosis = state.diagnosis;
+      if (diagnosis && diagnosis.candidateIds.includes(action.id)) {
+        const rest = diagnosis.candidateIds.filter((id) => id !== action.id);
+        diagnosis =
+          rest.length > 0
+            ? { ...diagnosis, candidateIds: rest, report: null, comparison: null, preview: null }
+            : null;
+      }
+      return { ...state, candidates, diagnosis };
+    }
+    case 'openDiagnosis': {
+      const selected = state.candidates.filter((c) => action.candidateIds.includes(c.id));
+      if (selected.length === 0) return state;
+      return {
+        ...state,
+        diagnosis: {
+          candidateIds: selected.map((c) => c.id),
+          protectedIds: [],
+          disabled: [],
+          algorithm: 'quickxplain',
+          budget: null,
+          report: null,
+          comparison: null,
+          preview: null,
+        },
+        highlight: [],
+      };
+    }
+    case 'closeDiagnosis':
+      return { ...state, diagnosis: null };
+    case 'toggleProtect': {
+      const dg = state.diagnosis;
+      if (!dg) return state;
+      const has = dg.protectedIds.includes(action.constraintId);
+      // 保护项变化 → 旧冲突核、对比与预演全部作废，必须重新诊断。
+      return {
+        ...state,
+        diagnosis: {
+          ...dg,
+          protectedIds: has
+            ? dg.protectedIds.filter((id) => id !== action.constraintId)
+            : [...dg.protectedIds, action.constraintId],
+          // 被保护的约束不可同时列为停用项。
+          disabled: has ? dg.disabled : dg.disabled.filter((id) => id !== action.constraintId),
+          report: null,
+          comparison: null,
+          preview: null,
+        },
+      };
+    }
+    case 'toggleDisable': {
+      const dg = state.diagnosis;
+      if (!dg) return state;
+      if (dg.protectedIds.includes(action.constraintId)) return state;
+      const has = dg.disabled.includes(action.constraintId);
+      return {
+        ...state,
+        diagnosis: {
+          ...dg,
+          disabled: has
+            ? dg.disabled.filter((id) => id !== action.constraintId)
+            : [...dg.disabled, action.constraintId],
+          // 停用集合变化 → 旧预演作废。
+          preview: null,
+        },
+      };
+    }
+    case 'setDiagnosisAlgorithm': {
+      const dg = state.diagnosis;
+      if (!dg) return state;
+      return { ...state, diagnosis: { ...dg, algorithm: action.algorithm, report: null, comparison: null, preview: null } };
+    }
+    case 'setDiagnosisBudget': {
+      const dg = state.diagnosis;
+      if (!dg) return state;
+      return { ...state, diagnosis: { ...dg, budget: action.budget, report: null, comparison: null, preview: null } };
+    }
+    case 'runDiagnosis': {
+      const dg = state.diagnosis;
+      if (!dg) return state;
+      const candidate = activeCandidate(state);
+      // 候选基准已不是当前文档（诊断中改图）：旧解释失效，拒绝出报告。
+      if (!candidate || candidate.baseDoc !== state.doc) {
+        return { ...state, diagnosis: { ...dg, report: null, comparison: null, preview: null } };
+      }
+      const report = diagnose(candidate.baseDoc, candidate.constraints, dg.protectedIds, {
+        algorithm: dg.algorithm,
+        budget: dg.budget ?? undefined,
+      });
+      return { ...state, diagnosis: { ...dg, report, comparison: null, preview: null } };
+    }
+    case 'compareDiagnosis': {
+      const dg = state.diagnosis;
+      if (!dg) return state;
+      const candidate = activeCandidate(state);
+      if (!candidate || candidate.baseDoc !== state.doc) return state;
+      const comparison = compareAlgorithms(
+        candidate.baseDoc,
+        candidate.constraints,
+        dg.protectedIds,
+        dg.budget ?? undefined,
+      );
+      return { ...state, diagnosis: { ...dg, comparison } };
+    }
+    case 'runRepairPreview': {
+      const dg = state.diagnosis;
+      if (!dg) return state;
+      const candidate = activeCandidate(state);
+      if (!candidate || candidate.baseDoc !== state.doc) return state;
+      // 预演对完整候选集合重算；仍矛盾时报告里会继续列出下一处冲突核。
+      const preview = previewRepair(candidate.baseDoc, candidate.constraints, dg.disabled, dg.protectedIds, {
+        algorithm: dg.algorithm,
+        budget: dg.budget ?? undefined,
+      });
+      return { ...state, diagnosis: { ...dg, preview } };
+    }
+    case 'confirmRepair': {
+      const dg = state.diagnosis;
+      if (!dg || !dg.preview || !dg.preview.feasible || !dg.preview.solvedDoc) return state;
+      const candidate = activeCandidate(state);
+      // 完整约束集可行且候选基准仍是当前文档，才允许提交新几何。
+      if (!candidate || candidate.baseDoc !== state.doc) return state;
+      const note = dg.preview.disabled.length > 0 ? `停用 ${dg.preview.disabled.join('、')}` : '无需停用';
+      const solvedDoc = dg.preview.solvedDoc;
+      return {
+        ...state,
+        doc: solvedDoc,
+        ...pushHistory(state, `修复冲突：${note}`),
+        epoch: state.epoch + 1,
+        drag: null,
+        dirty: true,
+        highlight: [],
+        pendingDelete: null,
+        editingConstraint: null,
+        // 停用说明随候选保留；撤销本次提交后候选自动回到待处理。
+        candidates: state.candidates.map((c) =>
+          dg.candidateIds.includes(c.id) ? { ...c, resolvedDoc: solvedDoc, resolvedNote: note } : c,
+        ),
+        diagnosis: null,
+        message: {
+          kind: 'success',
+          text: `已提交修复（${note}）：完整约束集可行，新几何已生效`,
+          at: Date.now(),
+        },
+      };
     }
     case 'saved':
       return { ...state, projectSavedRevision: action.revision, dirty: false };

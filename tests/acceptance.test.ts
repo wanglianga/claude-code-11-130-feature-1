@@ -15,8 +15,19 @@ describe('acceptance report', () => {
       'ad-lock-rejects-drag',
       'two-rect-independent',
       'bridge-merges-blocks',
+      'two-cluster-diagnosis',
     ]);
     expect(report.allPassed).toBe(true);
+  });
+
+  it('diagnosis step isolates one minimal cluster core and compares algorithm work', () => {
+    const report = runAcceptance();
+    const step = report.steps.find((s) => s.id === 'two-cluster-diagnosis')!;
+    expect(step.pass).toBe(true);
+    expect(step.stats.coreSize).toBe(2);
+    expect(step.stats.candidates).toBe(12);
+    // 递归切分在大量相容约束下跳片求解，检查次数严格更少。
+    expect(Number(step.stats.qxChecks)).toBeLessThan(Number(step.stats.deletionChecks));
   });
 
   it('records variable counts and update scope', () => {

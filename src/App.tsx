@@ -4,7 +4,9 @@ import { AcceptancePanel, DocumentPanel, GeometryPanel, ProjectsPanel } from './
 import { DimensionHint, Inspector, SolvePanel, Toolbar } from './ui/shell';
 import type { DimKind, Tool } from './ui/shell';
 import { ConstraintDialog, DeletePreviewDialog, ImportErrorDialog, WitnessBox } from './ui/dialogs';
+import { DiagnosisPanel } from './ui/diagnosisPanel';
 import { actionCreators, initialState, reducer, renderDoc } from './app/reducer';
+import { makeAddConstraintCandidate, makeCandidate, makeDimensionEditCandidate } from './app/diagnosis';
 import { Frac, f } from './core/fraction';
 import { varKey } from './core/constraints';
 import {
@@ -15,7 +17,7 @@ import {
 } from './core/model';
 import { analyzeFreedom, solveDocument, solveDrag, validateDocument, WitnessDetail } from './core/solver';
 import { Camera, DEFAULT_CAMERA, fitCamera, toScreen } from './core/projection';
-import { buildRectangleDoc, buildTwoRectangleDoc, withEqualWidthBridge } from './core/scenarios';
+import { buildDiagnosisConflictScenario, buildRectangleDoc, buildTwoRectangleDoc, withEqualWidthBridge } from './core/scenarios';
 import { exportSketchSvg } from './core/exportSvg';
 import { deserializeDoc, serializeDoc } from './core/serialize';
 import { runAcceptance } from './core/acceptance';
@@ -301,7 +303,9 @@ export default function App() {
     (draft: ConstraintDraft) => {
       const outcome = tryAddConstraint(stateRef.current.doc, draft);
       if (!outcome.ok) {
-        setMessage('error', outcome.errors.join('；'), outcome.witness);
+        // 整次编辑被拒绝：已提交几何不变，失败编辑存为独立诊断候选。
+        dispatch({ type: 'recordCandidate', candidate: makeAddConstraintCandidate(stateRef.current.doc, draft) });
+        setMessage('error', `${outcome.errors.join('；')}（已存为诊断候选，可在右侧「冲突诊断」逐项分析）`, outcome.witness);
         return;
       }
       commit(outcome.doc, `添加约束 ${outcome.constraintId}`, outcome.constraintId ? [outcome.constraintId] : []);
@@ -328,7 +332,8 @@ export default function App() {
       };
       const check = validateDocument(candidate);
       if (!check.ok) {
-        setMessage('error', `改尺寸被拒绝：与其它硬约束矛盾，已保留原值`, check.witness);
+        dispatch({ type: 'recordCandidate', candidate: makeDimensionEditCandidate(doc, id, delta) });
+        setMessage('error', `改尺寸被拒绝：与其它硬约束矛盾，已保留原值（已存为诊断候选，可在右侧「冲突诊断」逐项分析）`, check.witness);
         return;
       }
       commit(solveDocument(candidate).doc, `修改尺寸 ${id} = ${delta.toDisplay()}`, [id]);
@@ -463,6 +468,21 @@ export default function App() {
     },
     [loadDoc],
   );
+
+  /**
+   * 两簇冲突诊断示例：载入可行基准文档，并把两次“失败编辑”登记为候选，
+   * 在冲突诊断工作区合并诊断即可看到两簇矛盾。
+   */
+  const loadDiagnosisDemo = useCallback(() => {
+    const scenario = buildDiagnosisConflictScenario();
+    const doc: SketchDoc = { ...scenario.baseDoc, id: uniqueDocId(), name: '两簇冲突诊断示例' };
+    dispatch({ type: 'restore', doc, label: '已载入两簇冲突诊断示例' });
+    for (const edit of scenario.edits) {
+      dispatch({ type: 'recordCandidate', candidate: makeCandidate(doc, edit.label, edit.constraints, edit.changedIds) });
+    }
+    fittedDocId.current = doc.id;
+    setCamera(fitCamera(doc, sizeRef.current.width, sizeRef.current.height));
+  }, []);
 
   // keyboard shortcuts
   useEffect(() => {
@@ -668,6 +688,7 @@ export default function App() {
           }
           lastDrag={state.lastDrag}
         />
+        <DiagnosisPanel state={state} dispatch={dispatch} onLoadDemo={loadDiagnosisDemo} />
         <GeometryPanel
           doc={doc}
           freedom={freedom}

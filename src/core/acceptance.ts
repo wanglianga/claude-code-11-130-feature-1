@@ -1,7 +1,8 @@
 import { Frac, f } from './fraction';
 import { varKey } from './constraints';
+import { diagnose, previewRepair, sameIdSet } from './diagnosis';
 import { SketchDoc, findPoint } from './model';
-import { buildRectangleDoc, buildTwoRectangleDoc, withAdLock, withEqualWidthBridge } from './scenarios';
+import { buildDiagnosisConflictScenario, buildRectangleDoc, buildTwoRectangleDoc, withAdLock, withEqualWidthBridge } from './scenarios';
 import { solveDrag, validateDocument } from './solver';
 
 /**
@@ -200,6 +201,81 @@ export function runAcceptance(): AcceptanceReport {
       moved: bridgedDrag.movedPoints.join(','),
     },
     witness: [],
+  });
+
+  // 6. Two independent contradiction clusters plus many compatible dimensions:
+  //    the diagnosis must isolate ONE minimal core (either cluster), and the
+  //    repair preview must keep reporting the other cluster after disabling
+  //    one member of the first. Algorithm work is compared, and an exhausted
+  //    budget must never be labelled minimal.
+  const scenario = buildDiagnosisConflictScenario();
+  const qxReport = diagnose(scenario.baseDoc, scenario.mergedConstraints, [], { algorithm: 'quickxplain' });
+  const delReport = diagnose(scenario.baseDoc, scenario.mergedConstraints, [], { algorithm: 'deletion' });
+  const qxMembers = qxReport.core?.members ?? [];
+  const coreIsCluster =
+    sameIdSet(qxMembers, scenario.cluster1) || sameIdSet(qxMembers, scenario.cluster2);
+  const otherCluster = sameIdSet(qxMembers, scenario.cluster1) ? scenario.cluster2 : scenario.cluster1;
+  const witnessesOk = (qxReport.core?.deletionWitnesses ?? []).every((w) => w.feasibleAfterRemoval === true);
+  // Preview disabling one member of the found core: the FULL candidate set is
+  // re-solved, and the other cluster must still be reported as contradictory.
+  const firstPreview = previewRepair(scenario.baseDoc, scenario.mergedConstraints, [qxMembers[0]], [], {
+    algorithm: 'quickxplain',
+  });
+  const remainingCore = firstPreview.remaining?.core?.members ?? [];
+  const stillReportsOther =
+    !firstPreview.feasible && sameIdSet(remainingCore, otherCluster);
+  // Disabling one member of each cluster must recover the whole candidate set.
+  const secondPreview = previewRepair(
+    scenario.baseDoc,
+    scenario.mergedConstraints,
+    [qxMembers[0], otherCluster[0]],
+    [],
+    { algorithm: 'quickxplain' },
+  );
+  // An exhausted budget lists a proven-inconsistent set but never "minimal".
+  const budgetReport = diagnose(scenario.baseDoc, scenario.mergedConstraints, [], {
+    algorithm: 'deletion',
+    budget: 2,
+  });
+  const budgetOk =
+    budgetReport.status === 'budget-exhausted' &&
+    Boolean(budgetReport.core) &&
+    budgetReport.core!.minimal === false &&
+    budgetReport.core!.coreInfeasible === true;
+  const diagnosisPass =
+    qxReport.status === 'core-found' &&
+    delReport.status === 'core-found' &&
+    coreIsCluster &&
+    qxReport.core!.minimal &&
+    qxReport.core!.verified &&
+    delReport.core!.minimal &&
+    delReport.core!.verified &&
+    witnessesOk &&
+    stillReportsOther &&
+    secondPreview.feasible &&
+    budgetOk &&
+    qxReport.work.checks < delReport.work.checks;
+  steps.push({
+    id: 'two-cluster-diagnosis',
+    title: '两簇矛盾 + 大量相容尺寸：诊断给出极小冲突核；停用核内一条后仍报告另一簇；递归切分求解工作更少',
+    pass: diagnosisPass,
+    details: [
+      `递归切分核：${qxMembers.join(' + ') || '空'}（${sameIdSet(qxMembers, scenario.cluster1) ? '簇一' : '簇二'}，极小=${qxReport.core?.minimal}，独立重验=${qxReport.core?.verified}）`,
+      `逐个试删核：${(delReport.core?.members ?? []).join(' + ') || '空'}（极小=${delReport.core?.minimal}）`,
+      `预演停用 ${qxMembers[0] ?? '?'}：完整候选集合仍不可行，剩余核 = ${remainingCore.join(' + ') || '空'}（另一簇）`,
+      `再停用 ${otherCluster[0]}：完整集合恢复可行=${secondPreview.feasible}`,
+      `求解工作（检查次数）：递归切分 ${qxReport.work.checks} 次 < 逐个试删 ${delReport.work.checks} 次`,
+      `预算耗尽：只报已证明矛盾集合，极小=${budgetReport.core?.minimal}（禁止标极小）`,
+    ],
+    stats: {
+      qxChecks: qxReport.work.checks,
+      deletionChecks: delReport.work.checks,
+      qxRows: qxReport.work.rowsEliminated,
+      deletionRows: delReport.work.rowsEliminated,
+      coreSize: qxMembers.length,
+      candidates: scenario.mergedConstraints.length,
+    },
+    witness: qxMembers,
   });
 
   return {

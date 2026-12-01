@@ -246,3 +246,63 @@ input:focus, select:focus { outline: 2px solid #bfd0ff; outline-offset: 1px; }
 .hint-inline { background: var(--soft); border: 1px dashed var(--line); border-radius: 8px; padding: 7px 9px; color: var(--muted); font-size: 11.5px; }
 
 .scroll-list { max-height: 210px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+
+/* ---- 冲突诊断工作区 ---- */
+.diag-candidate {
+  display: flex; align-items: center; gap: 7px; border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 8px;
+}
+.diag-candidate.active { border-color: var(--blue); background: #f5f8ff; }
+.diag-candidate .grow { flex: 1; min-width: 0; }
+
+.diag-workspace {
+  margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 10px;
+  display: flex; flex-direction: column; gap: 9px;
+}
+
+.diag-banner { border-radius: 8px; padding: 7px 9px; font-size: 11.5px; border: 1px solid; }
+.diag-banner.stale { background: var(--amber-soft); border-color: #fcd34d; color: #78350f; }
+.diag-banner.ok { background: var(--green-soft); border-color: #86efac; color: #14532d; }
+.diag-banner.bad { background: var(--red-soft); border-color: #fca5a5; color: #7f1d1d; }
+
+.diag-constraints {
+  display: flex; flex-direction: column; gap: 3px; max-height: 240px; overflow: auto;
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px;
+}
+.diag-constraint {
+  display: flex; align-items: center; gap: 6px; padding: 3px 5px; border-radius: 6px;
+  border: 1px solid transparent; font-size: 11px;
+}
+.diag-constraint:hover { background: var(--soft); }
+.diag-constraint .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diag-constraint.in-core { background: #fff1f2; border-color: #fca5a5; }
+.diag-constraint.in-bg-core { background: #fff1f2; border-color: #f87171; }
+.diag-constraint.in-remaining { background: #fffbeb; border-color: #fcd34d; }
+.diag-constraint.is-disabled { opacity: 0.62; }
+.diag-constraint.is-disabled .grow { text-decoration: line-through; }
+.diag-constraint label { cursor: pointer; white-space: nowrap; color: var(--muted); }
+
+.diag-report { border-radius: 9px; padding: 8px 10px; border: 1px solid; font-size: 12px; }
+.diag-report.bad { background: #fff1f2; border-color: #fca5a5; }
+.diag-report.warn { background: #fffbeb; border-color: #fcd34d; }
+.diag-report.ok { background: #f0fdf4; border-color: #86efac; }
+.diag-report-title { font-weight: 700; font-size: 12px; margin-bottom: 5px; }
+.diag-report.bad .diag-report-title { color: #7f1d1d; }
+.diag-report.warn .diag-report-title { color: #78350f; }
+.diag-report.ok .diag-report-title { color: #14532d; }
+
+.diag-core { display: flex; flex-direction: column; gap: 3px; }
+.diag-core-member {
+  display: flex; align-items: center; gap: 6px; padding: 3px 5px; border-radius: 6px;
+  background: rgba(255,255,255,0.75); border: 1px solid rgba(15,23,42,0.08); cursor: default;
+}
+.diag-core-member .grow { flex: 1; min-width: 0; }
+
+.diag-compare table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.diag-compare th, .diag-compare td { border: 1px solid var(--line); padding: 3px 6px; text-align: left; }
+.diag-compare th { background: var(--soft); color: var(--muted); font-weight: 600; }
+
+.diag-repair {
+  border: 1px dashed var(--line); border-radius: 8px; padding: 8px 9px;
+  display: flex; flex-direction: column; gap: 6px;
+}

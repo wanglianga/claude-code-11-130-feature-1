@@ -22,19 +22,13 @@ const PORT = 4291;
 const exe =
   process.env.CHROME_PATH ||
   (existsSync('/tmp/hs/chrome-linux/headless_shell') ? '/tmp/hs/chrome-linux/headless_shell' : undefined);
-if (!exe) {
-  console.error('未找到 Chromium：请设置 CHROME_PATH。');
-  process.exit(2);
-}
-// Playwright resolves its own bundled browser; CHROME_PATH is only for the
-// container-specific headless shell used while developing this task.
-if (process.env.LD_LIBRARY_PATH && exe.startsWith('/tmp/hs')) {
+// 优先使用 CHROME_PATH 或容器专用 headless shell；都没有时回退到
+// Playwright 自己安装的 Chromium（npx playwright install chromium）。
+if (process.env.LD_LIBRARY_PATH && exe?.startsWith('/tmp/hs')) {
   process.env.LD_LIBRARY_PATH = `/tmp/sysroot/usr/lib/x86_64-linux-gnu:/tmp/sysroot/lib/x86_64-linux-gnu:${process.env.LD_LIBRARY_PATH}`;
 }
 const chromeLaunch = {
-  // Only pin a binary for this container's headless shell; otherwise let
-  // Playwright pick its own installed Chromium.
-  ...(existsSync('/tmp/hs/chrome-linux/headless_shell') ? { executablePath: exe } : {}),
+  ...(exe ? { executablePath: exe } : {}),
   args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
 };
 
@@ -85,7 +79,7 @@ try {
 
   // Acceptance panel must report all steps passing.
   const accepts = await page.locator('.accept-step').all();
-  check('验收自检面板包含 5 步', accepts.length === 5, `${accepts.length} 步`);
+  check('验收自检面板包含 6 步', accepts.length === 6, `${accepts.length} 步`);
   const failCount = await page.locator('.accept-step.fail').count();
   check('验收自检全部通过', failCount === 0, `${failCount} 个失败`);
   for (const step of accepts) {
@@ -233,6 +227,58 @@ try {
   const listed = await page.locator('.modal .preview-list li').count();
   check('删除点前预览关联约束', modalTitle.includes('删除点') && listed > 0, `${listed} 项`);
   await page.getByRole('button', { name: '取消' }).first().click();
+
+  // ---- 冲突诊断工作区：两簇矛盾示例 ----
+  await page.getByRole('button', { name: '载入两簇冲突示例' }).click();
+  await page.waitForTimeout(300);
+  const candidateRows = await page.locator('.diag-candidate').count();
+  check('两簇冲突示例生成 2 条失败编辑候选', candidateRows === 2, `${candidateRows} 条`);
+
+  // 合并连续失败编辑并诊断。
+  await page.locator('.diag-candidate input[aria-label="选择合并"]').first().check();
+  await page.locator('.diag-candidate input[aria-label="选择合并"]').nth(1).check();
+  await page.getByRole('button', { name: /合并诊断/ }).click();
+  await page.waitForTimeout(200);
+  await page.getByRole('button', { name: '开始诊断' }).click();
+  await page.waitForTimeout(300);
+  const reportText = (await page.locator('.diag-report').first().innerText()).replace(/\s+/g, ' ');
+  check('诊断给出极小冲突核（不可再删）', reportText.includes('极小冲突核'), reportText.slice(0, 70));
+  const coreMemberCount = await page.locator('.diag-core-member').count();
+  check('冲突核为 2 条约束（两簇之一）', coreMemberCount === 2, `${coreMemberCount} 条`);
+  const witnessBadges = await page.locator('.diag-core-member .badge').allInnerTexts();
+  check('逐条删除见证齐全', witnessBadges.filter((t) => t.includes('删后可行')).length === 2, witnessBadges.join(','));
+
+  // 两种算法的求解工作对比。
+  await page.getByRole('button', { name: '对比两种算法' }).click();
+  await page.waitForTimeout(300);
+  const compareText = (await page.locator('.diag-compare').innerText()).replace(/\s+/g, ' ');
+  check('算法对比列出递归切分与逐个试删', compareText.includes('递归切分') && compareText.includes('逐个试删'), compareText.slice(0, 80));
+
+  // 预演停用核内一条：完整候选集合仍有另一簇矛盾。
+  await page.locator('.diag-constraint.in-core input[aria-label^="停用"]').first().check();
+  await page.getByRole('button', { name: '预演停用' }).click();
+  await page.waitForTimeout(300);
+  const badPreview = (await page.locator('.diag-repair .diag-banner.bad').allInnerTexts()).join(' ').replace(/\s+/g, ' ');
+  check('停用核内一条后仍报告另一簇矛盾', badPreview.includes('仍有矛盾') && badPreview.includes('冲突核'), badPreview.slice(0, 80));
+
+  // 再停用新核中一条：预演可行，确认提交并保留停用说明。
+  await page.locator('.diag-constraint.in-remaining input[aria-label^="停用"]').first().check();
+  await page.getByRole('button', { name: '预演停用' }).click();
+  await page.waitForTimeout(300);
+  const okPreview = await page.locator('.diag-repair .diag-banner.ok').count();
+  check('两簇各停用一条后预演可行', okPreview === 1, '');
+  await page.getByRole('button', { name: '确认修复并提交' }).click();
+  await page.waitForTimeout(300);
+  const repairBanner = (await page.locator('.banner').allInnerTexts()).join(' | ');
+  check('修复提交并保留停用说明', repairBanner.includes('已提交修复') && repairBanner.includes('停用'), repairBanner.slice(0, 90));
+  const resolvedBadges = await page.locator('.diag-candidate .badge').allInnerTexts();
+  check('修复后候选标记为已修复', resolvedBadges.filter((t) => t.includes('已修复')).length === 2, resolvedBadges.join(','));
+
+  // 撤销修复：候选回到待处理，冲突解释重新可用。
+  await page.keyboard.press('Control+z');
+  await page.waitForTimeout(250);
+  const badgesAfterUndo = await page.locator('.diag-candidate .badge').allInnerTexts();
+  check('撤销修复后候选回到待处理', badgesAfterUndo.filter((t) => t.includes('待处理')).length === 2, badgesAfterUndo.join(','));
 
   check('无运行期 JS 错误', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
 

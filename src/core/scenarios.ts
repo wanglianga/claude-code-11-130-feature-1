@@ -167,4 +167,80 @@ export function settle(doc: SketchDoc): SketchDoc {
   return solveDocument(doc).doc;
 }
 
+/**
+ * 冲突诊断验收场景：两簇互不相干的矛盾 + 旁边一堆相容尺寸。
+ *   - 簇 1：A、B 同 X（C8），失败编辑又要求 A→B 水平差 1（C11）；
+ *   - 簇 2：C、D 同 Y（C9），失败编辑又要求 C→D 竖直差 2（C12）；
+ *   - E/F/G/H 矩形与 A 的固定点是一批相容尺寸（C1–C7、C10）。
+ * 基准文档本身可行；两次“失败编辑”各引入一簇矛盾，合并后的候选集合
+ * 含两簇冲突。极小冲突核可任选其中一簇，但停用核内一条后必须仍能
+ * 报告另一簇存在。
+ */
+export interface ConflictScenario {
+  baseDoc: SketchDoc;
+  /** 两次失败编辑各自的候选约束集（基准约束 + 本次改动）。 */
+  edits: Array<{ label: string; constraints: Constraint[]; changedIds: string[] }>;
+  /** 两次编辑合并后的完整候选约束集（两簇矛盾同时在场）。 */
+  mergedConstraints: Constraint[];
+  changedIds: string[];
+  cluster1: string[];
+  cluster2: string[];
+  compatibleIds: string[];
+}
+
+export function buildDiagnosisConflictScenario(): ConflictScenario {
+  let doc = docWithPoints('两簇冲突诊断示例', [
+    { id: 'A', x: '2', y: '6' },
+    { id: 'B', x: '2', y: '2' },
+    { id: 'C', x: '8', y: '5' },
+    { id: 'D', x: '12', y: '5' },
+    { id: 'E', x: '0', y: '0' },
+    { id: 'F', x: '3', y: '0' },
+    { id: 'G', x: '0', y: '2' },
+    { id: 'H', x: '3', y: '2' },
+  ]);
+  doc = pushSegment(doc, 'E', 'F');
+  doc = pushSegment(doc, 'F', 'H');
+  doc = pushSegment(doc, 'H', 'G');
+  doc = pushSegment(doc, 'G', 'E');
+  doc = pushSegment(doc, 'A', 'B');
+  doc = pushSegment(doc, 'C', 'D');
+  // 相容尺寸：E/F/G/H 矩形的完整尺寸链。
+  doc = pushConstraint(doc, { kind: 'fixed', point: 'E', x: f('0'), y: f('0') }); // C1
+  doc = pushConstraint(doc, { kind: 'horiz', a: 'E', b: 'F', delta: f('3') }); // C2
+  doc = pushConstraint(doc, { kind: 'vert', a: 'E', b: 'G', delta: f('2') }); // C3
+  doc = pushConstraint(doc, { kind: 'sameY', a: 'E', b: 'F' }); // C4
+  doc = pushConstraint(doc, { kind: 'sameX', a: 'F', b: 'H' }); // C5
+  doc = pushConstraint(doc, { kind: 'sameY', a: 'G', b: 'H' }); // C6
+  doc = pushConstraint(doc, { kind: 'sameX', a: 'E', b: 'G' }); // C7
+  // 两簇矛盾各自的“原尺寸”半边（单独都可行）。
+  doc = pushConstraint(doc, { kind: 'sameX', a: 'A', b: 'B' }); // C8 —— 簇 1 成员
+  doc = pushConstraint(doc, { kind: 'sameY', a: 'C', b: 'D' }); // C9 —— 簇 2 成员
+  doc = pushConstraint(doc, { kind: 'fixed', point: 'A', x: f('2'), y: f('6') }); // C10 相容
+  // 两次失败编辑：各引入一条与“同 X / 同 Y”直接打架的尺寸。
+  const editHoriz: Constraint = { kind: 'horiz', id: 'C11', a: 'A', b: 'B', delta: f('1') }; // 簇 1 成员
+  const editVert: Constraint = { kind: 'vert', id: 'C12', a: 'C', b: 'D', delta: f('2') }; // 簇 2 成员
+  const edits = [
+    {
+      label: '添加尺寸 A→B 水平差 1',
+      constraints: [...doc.constraints, editHoriz],
+      changedIds: [editHoriz.id],
+    },
+    {
+      label: '添加尺寸 C→D 竖直差 2',
+      constraints: [...doc.constraints, editVert],
+      changedIds: [editVert.id],
+    },
+  ];
+  return {
+    baseDoc: doc,
+    edits,
+    mergedConstraints: [...doc.constraints, editHoriz, editVert],
+    changedIds: [editHoriz.id, editVert.id],
+    cluster1: ['C8', editHoriz.id],
+    cluster2: ['C9', editVert.id],
+    compatibleIds: ['C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C10'],
+  };
+}
+
 export { addPoint, addSegment, addConstraint };
